@@ -1,0 +1,145 @@
+# Variable 'amlcompute.clusterName' was defined in the Variables tab
+# Variable 'amlcompute.idleSecondsBeforeScaledown' was defined in the Variables tab
+# Variable 'amlcompute.maxNodes' was defined in the Variables tab
+# Variable 'amlcompute.minNodes' was defined in the Variables tab
+# Variable 'amlcompute.vmSize' was defined in the Variables tab
+# Variable 'azureml.location' was defined in the Variables tab
+# Variable 'azureml.resourceGroup' was defined in the Variables tab
+# Variable 'azureml.workspaceName' was defined in the Variables tab
+# Variable 'experiment.name' was defined in the Variables tab
+# Variable 'model.name' was defined in the Variables tab
+# Agent Queue 'Azure Pipelines' was used with unrecognized Agent Specification, vmImage property must be specified to determine image - https://docs.microsoft.com/en-us/azure/devops/pipelines/agents/hosted?view=azure-devops&tabs=yaml#software
+trigger:
+  branches:
+    include:
+    - refs/heads/main
+jobs:
+- job: Job_1
+  displayName: Agent job 1
+  pool:
+    name: Azure Pipelines
+  steps:
+  - checkout: self
+    fetchDepth: 1
+  - task: UsePythonVersion@0
+    displayName: Use Python 3.11.13
+    inputs:
+      versionSpec: 3.11.13
+  - task: Bash@3
+    displayName: Install python requirements
+    inputs:
+      filePath: package_requirement/install_requirements.sh
+      workingDirectory: package_requirement
+  - task: Bash@3
+    displayName: Install Pytest
+    inputs:
+      targetType: inline
+      script: python -m pip install --upgrade pip && pip install pytest pytest-cov && pip install -r package_requirement/requirements.txt
+  - task: Bash@3
+    displayName: data test
+    inputs:
+      targetType: inline
+      script: pytest training/train_test.py --doctest-modules --junitxml=junit/test-results.xml --cov=data_test --cov-report=xml --cov-report=html
+  - task: PublishTestResults@2
+    displayName: Publish Test Results **/test-*.xml
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFiles: '**/test-*.xml'
+  - task: AzureCLI@2
+    displayName: Install Azure ML CLI
+    inputs:
+      connectedServiceNameARM: 22a03380-eec1-49b6-b6c7-33a52d56980a
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: az extension add -n azure-cli-ml
+  - task: AzureCLI@2
+    displayName: Create Azure ML workspace
+    inputs:
+      connectedServiceNameARM: 22a03380-eec1-49b6-b6c7-33a52d56980a
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: az ml workspace create -g $(azureml.resourceGroup) -w $(azureml.workspaceName) -l $(azureml.location) --exist-ok --yes
+  - task: AzureCLI@2
+    displayName: Azure ML compute cluster
+    inputs:
+      connectedServiceNameARM: 22a03380-eec1-49b6-b6c7-33a52d56980a
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: az ml computetarget create amlcompute -g $(azureml.resourceGroup) -w $(azureml.workspaceName) -n $(amlcompute.clusterName) -s $(amlcompute.vmSize) --min-nodes $(amlcompute.minNodes) --max-nodes $(amlcompute.maxNodes) --idle-seconds-before-scaledown $(amlcompute.idleSecondsBeforeScaledown)
+  - task: AzureCLI@2
+    displayName: Upload data to data store
+    inputs:
+      connectedServiceNameARM: 22a03380-eec1-49b6-b6c7-33a52d56980a
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: az ml computetarget create amlcompute -g $(azureml.resourceGroup) -w $(azureml.workspaceName) -n $(amlcompute.clusterName) -s $(amlcompute.vmSize) --min-nodes $(amlcompute.minNodes) --max-nodes $(amlcompute.maxNodes) --idle-seconds-before-scaledown $(amlcompute.idleSecondsBeforeScaledown)
+  - task: Bash@3
+    displayName: Make Metadata and Models directory
+    inputs:
+      targetType: inline
+      script: mkdir metadata && mkdir models
+  - task: Bash@3
+    displayName: Sed command
+    inputs:
+      targetType: inline
+      script: >-
+        sudo sed -i 's/from collections import Iterator/from collections.abc import Iterator/' /opt/az/azcliextensions/azure-cli-ml/azureml/_cli/cli_command.py && \
+
+        sudo sed -i 's/from collections import Iterator/from collections.abc import Iterator/' /opt/az/azcliextensions/azure-cli-ml/azureml/_cli/aml_cli.py && \
+
+        sudo sed -i 's/from collections import Iterator/from collections.abc import Iterator/' /opt/az/azcliextensions/azure-cli-ml/msrest/paging.py && \
+
+        sudo sed -i 's/from collections import Iterator/from collections.abc import Iterator/' /opt/hostedtoolcache/Python/3.11.13/x64/lib/python3.11/site-packages/azureml/_cli/cli_command.py && \
+
+        sudo sed -i 's/from collections import Iterator/from collections.abc import Iterator/' /opt/hostedtoolcache/Python/3.11.13/x64/lib/python3.11/site-packages/azureml/_cli/aml_cli.py && \
+
+        sudo sed -i 's/from collections import Iterator/from collections.abc import Iterator/' /opt/hostedtoolcache/Python/3.11.13/x64/lib/python3.11/site-packages/msrest/paging.py
+  - task: AzureCLI@2
+    displayName: Model Training
+    inputs:
+      connectedServiceNameARM: 22a03380-eec1-49b6-b6c7-33a52d56980a
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: az ml run submit-script -g $(azureml.resourceGroup) -w $(azureml.workspaceName) -e $(experiment.name) --ct $(amlcompute.clusterName) --conda-dependencies conda_dependencies.yml -c train_insurance -t ../metadata/runb.json train_aml.py
+      cwd: training
+  - task: AzureCLI@2
+    displayName: Registring Model
+    inputs:
+      connectedServiceNameARM: 22a03380-eec1-49b6-b6c7-33a52d56980a
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: az ml model register -g $(azureml.resourceGroup) -w $(azureml.workspaceName) -n $(model.name) -f metadata/runb.json --asset-path outputs/models/insurance_model.pkl -d "Classification model for filing a claim prediction" --tag "data"="insurance" --tag "model"="classification" --model-framework ScikitLearn -t metadata/model.json
+  - task: AzureCLI@2
+    displayName: Downloading the Model
+    inputs:
+      connectedServiceNameARM: 22a03380-eec1-49b6-b6c7-33a52d56980a
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: >-
+        az ml model download \
+          -i $(az ml model show -n $(model.name) -g $(azureml.resourceGroup) -w $(azureml.workspaceName) --query "id" -o tsv) \
+          -t ./models \
+          -g $(azureml.resourceGroup) \
+          -w $(azureml.workspaceName) \
+          --overwrite
+  - task: CopyFiles@2
+    displayName: 'Copy Files to: $(Build.ArtifactStagingDirectory)'
+    inputs:
+      SourceFolder: $(Build.SourcesDirectory)
+      Contents: >-
+        **/metadata/*
+
+        **/models/*
+
+        **/deployment/*
+
+        **/tests/integration/*
+
+        **/package_requirement/*
+      TargetFolder: $(Build.ArtifactStagingDirectory)
+  - task: PublishPipelineArtifact@1
+    displayName: Publish Pipeline Artifact
+    inputs:
+      path: $(Build.ArtifactStagingDirectory)
+      artifactName: landing
+...
